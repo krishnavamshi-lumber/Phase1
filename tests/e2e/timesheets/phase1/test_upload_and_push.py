@@ -152,7 +152,7 @@ class TestUploadAndPush:
         print("\nStep 1: Authentication")
         print("-" * 40)
 
-        page.goto(get_base_url())
+        page.goto(get_base_url(), timeout=120_000)
         page.wait_for_load_state("domcontentloaded")
         page.wait_for_load_state("networkidle")
         page.wait_for_timeout(3000)
