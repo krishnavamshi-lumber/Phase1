@@ -20,6 +20,7 @@ Company → Reviewer name mapping:
 import json
 import os
 import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -28,6 +29,11 @@ from paystub_validator import (
     validate_stub,
     compare_stubs,
     Paystub,
+)
+from union_report_validator import (
+    compare_union_reports,
+    extract_union_report,
+    UnionReport,
 )
 
 # ── Company → Reviewer name ────────────────────────────────────────────────────
@@ -172,6 +178,130 @@ def _build_report_data(
     }
 
 
+def _build_union_report_data(
+    current_union_reports: dict[str, str],
+    previous_union_reports: dict[str, str],
+    company_day: str,
+    current_period: str,
+    previous_period: str | None,
+) -> dict:
+    reviewer = REVIEWERS.get(company_day, company_day)
+    comparisons = []
+
+    for union_name in sorted(current_union_reports):
+        current_path = current_union_reports[union_name]
+        previous_path = previous_union_reports.get(union_name)
+
+        try:
+            current_report = extract_union_report(current_path)
+        except Exception as e:
+            comparisons.append({
+                "union_name": union_name,
+                "current_present": True,
+                "previous_present": bool(previous_path),
+                "status": "ERROR",
+                "error": f"Failed to parse current report: {e}",
+                "diffs": [],
+                "warnings": [f"Could not parse current union report for '{union_name}'"],
+            })
+            continue
+
+        if previous_path:
+            try:
+                previous_report = extract_union_report(previous_path)
+                diffs, warnings = compare_union_reports(current_report, previous_report)
+                status = "CHANGED" if diffs else "OK"
+            except Exception as e:
+                diffs = []
+                warnings = [f"Failed to parse previous report: {e}"]
+                status = "ERROR"
+        else:
+            diffs = []
+            warnings = [f"Previous union report missing for '{union_name}'."]
+            status = "NEW"
+
+        comparisons.append({
+            "union_name": union_name,
+            "current_present": True,
+            "previous_present": bool(previous_path),
+            "status": status,
+            "current_employees": len(current_report.employees),
+            "current_reg_hours": current_report.total_reg_hours,
+            "current_reg_earnings": current_report.total_reg_earnings,
+            "current_ot_hours": current_report.total_ot_hours,
+            "current_ot_earnings": current_report.total_ot_earnings,
+            "current_dot_hours": current_report.total_dot_hours,
+            "current_dot_earnings": current_report.total_dot_earnings,
+            "diffs": diffs,
+            "warnings": warnings,
+        })
+
+    for union_name in sorted(previous_union_reports):
+        if union_name in current_union_reports:
+            continue
+        try:
+            previous_report = extract_union_report(previous_union_reports[union_name])
+            comparisons.append({
+                "union_name": union_name,
+                "current_present": False,
+                "previous_present": True,
+                "status": "MISSING",
+                "previous_employees": len(previous_report.employees),
+                "previous_reg_hours": previous_report.total_reg_hours,
+                "previous_reg_earnings": previous_report.total_reg_earnings,
+                "previous_ot_hours": previous_report.total_ot_hours,
+                "previous_ot_earnings": previous_report.total_ot_earnings,
+                "previous_dot_hours": previous_report.total_dot_hours,
+                "previous_dot_earnings": previous_report.total_dot_earnings,
+                "diffs": [],
+                "warnings": [f"Current union report missing for '{union_name}'."],
+            })
+        except Exception as e:
+            comparisons.append({
+                "union_name": union_name,
+                "current_present": False,
+                "previous_present": True,
+                "status": "ERROR",
+                "error": f"Failed to parse previous report: {e}",
+                "diffs": [],
+                "warnings": [f"Could not parse previous union report for '{union_name}'"],
+            })
+
+    return {
+        "report_type": "union",
+        "company_day": company_day,
+        "reviewer": reviewer,
+        "generated_at": datetime.now().strftime("%B %d, %Y %I:%M %p"),
+        "current_period": current_period,
+        "previous_period": previous_period or "No previous union week",
+        "total_unions_current": len(current_union_reports),
+        "total_unions_previous": len(previous_union_reports),
+        "comparisons": comparisons,
+        "has_previous": bool(previous_union_reports),
+    }
+
+
+def generate_union_report(
+    current_union_reports: dict[str, str],
+    previous_union_reports: dict[str, str],
+    company_day: str,
+    current_period: str,
+    previous_period: str | None,
+    output_docx: str,
+) -> str:
+    report_data = _build_union_report_data(
+        current_union_reports,
+        previous_union_reports,
+        company_day,
+        current_period,
+        previous_period,
+    )
+
+    markdown_report = _call_claude(report_data)
+    _markdown_to_docx(markdown_report, output_docx, company_day)
+    return output_docx
+
+
 def _call_claude(report_data: dict) -> str:
     """
     Call Claude API with the full report data.
@@ -183,7 +313,56 @@ def _call_claude(report_data: dict) -> str:
     load_dotenv()
     client = anthropic.Anthropic(api_key=os.environ.get("ANTHROPIC_API_KEY"))
 
-    system_prompt = """You are a payroll QA analyst. You receive structured payroll comparison data 
+    if report_data.get("report_type") == "union":
+        system_prompt = """You are a payroll QA analyst. You receive structured union report comparison data and generate a professional, concise Word document report in Markdown format.
+
+Your report must follow this exact structure:
+
+# Union QA Report — {company_day}
+**Reviewed by:** {reviewer}  
+**Generated:** {generated_at}  
+**Current Union Week:** {current_period}  
+**Previous Union Week:** {previous_period}
+
+---
+
+## Executive Summary
+(2-3 sentence overview: total unions, which union reports changed, and overall status — clean/issues found)
+
+## Union Comparison Summary
+
+| Union | Status | Current Employees | Previous Employees | Total REG Hours | Total REG Earnings | Total OT Hours | Total OT Earnings | Total DOT Hours | Total DOT Earnings |
+|-------|--------|-------------------|---------------------|----------------|-------------------|----------------|-------------------|-----------------|-------------------|
+| ... | OK / CHANGED / NEW / MISSING | ... | ... | ... | ... | ... | ... | ... | ... |
+
+## Union Report Details
+(For each union report, provide a detailed breakdown of changes including:
+- Summary totals comparison
+- Employee-level changes (new/missing employees, changed hours/earnings/rates)
+- Benefits and deductions changes
+- Any significant variances (>10% change) highlighted)
+
+## Issues Summary
+(List ALL warnings across union reports in one place.
+Format each issue as: **Union Name** — description of the issue.
+If no issues, write "No issues detected for union reports this week.")
+
+---
+*This report was auto-generated by Lumber Payroll Automation.*
+
+Rules:
+- Compare every field in the union report PDF including employee details, benefits, and deductions between current and previous week.
+- Highlight significant changes (>10% variance) in totals and individual employee data.
+- Group employee changes by employee name and earning type.
+- Include all numeric comparisons with current/previous values and percentage changes.
+- Status is CHANGED if the current report differs from the previous report in any way.
+- Status is OK only if all fields are identical.
+- Status is NEW if the union report exists this week but not last week.
+- Status is MISSING if the union report existed last week but not this week.
+- Use the data exactly as provided in the JSON payload; do not invent additional union reports.
+"""
+    else:
+        system_prompt = """You are a payroll QA analyst. You receive structured payroll comparison data 
 and generate a professional, concise Word document report in Markdown format.
 
 Your report must follow this exact structure:
