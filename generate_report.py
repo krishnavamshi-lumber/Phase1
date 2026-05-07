@@ -102,6 +102,72 @@ def _stub_to_dict(stub: Paystub) -> dict:
     }
 
 
+def _union_report_to_dict(report: UnionReport) -> dict:
+    return {
+        "union_name": report.union_name,
+        "date_range": report.date_range,
+        "num_employees": report.num_employees,
+        "total_reg_hours": report.total_reg_hours,
+        "total_reg_earnings": report.total_reg_earnings,
+        "total_ot_hours": report.total_ot_hours,
+        "total_ot_earnings": report.total_ot_earnings,
+        "total_dot_hours": report.total_dot_hours,
+        "total_dot_earnings": report.total_dot_earnings,
+        "total_employer_benefit_apprentice": report.total_employer_benefit_apprentice,
+        "total_post_tax_deduction_hw": report.total_post_tax_deduction_hw,
+        "total_post_tax_deduction_training": report.total_post_tax_deduction_training,
+        "employees": [
+            {
+                "name": emp.name,
+                "ssn": emp.ssn or "—",
+                "job_classification": emp.job_classification,
+                "earnings": [
+                    {
+                        "earning_type": e.earning_type,
+                        "reg_hours": e.reg_hours,
+                        "reg_rate": e.reg_rate,
+                        "reg_earned": e.reg_earned,
+                        "ot_hours": e.ot_hours,
+                        "ot_rate": e.ot_rate,
+                        "ot_earned": e.ot_earned,
+                        "dot_hours": e.dot_hours,
+                        "dot_rate": e.dot_rate,
+                        "dot_earned": e.dot_earned,
+                        "break_penalty_qty": e.break_penalty_qty,
+                        "break_penalty_earned": e.break_penalty_earned,
+                        "total_hours": e.total_hours,
+                        "total_earned": e.total_earned,
+                    }
+                    for e in emp.earnings
+                ],
+                "benefits": emp.benefits,
+                "post_tax_deductions": emp.post_tax_deductions,
+            }
+            for emp in report.employees
+        ],
+    }
+
+
+def _compact_employee_for_llm(emp: dict) -> dict:
+    curr = emp["current_stub"] or {}
+    prev = emp["previous_stub"] or {}
+
+    return {
+        "employee_name": emp["employee_name"],
+        "employee_id": emp["employee_id"],
+        "status": emp["status"],
+        "current_gross": curr.get("gross_pay"),
+        "current_net": curr.get("net_pay"),
+        "previous_gross": prev.get("gross_pay"),
+        "previous_net": prev.get("net_pay"),
+        "differences": [str(d) for d in emp["differences"]],
+        "issues": emp["validation_warnings"] + emp["comparison_warnings"],
+    }
+
+
+def get_emp_key(s: Paystub):
+    return s.employee_id if s.employee_id else f"name::{s.employee_name.strip().lower()}"
+
 def _build_report_data(
     current_pdf: str,
     previous_pdf: str,
@@ -116,8 +182,10 @@ def _build_report_data(
     current_stubs  = parse_all_paystubs(current_pdf)
     previous_stubs = parse_all_paystubs(previous_pdf) if previous_pdf else []
 
-    map_curr = {s.employee_id: s for s in current_stubs  if s.employee_id}
-    map_prev = {s.employee_id: s for s in previous_stubs if s.employee_id}
+    # map_curr = {s.employee_id: s for s in current_stubs  if s.employee_id}
+    # map_prev = {s.employee_id: s for s in previous_stubs if s.employee_id}
+    map_curr = {get_emp_key(s): s for s in current_stubs}
+    map_prev = {get_emp_key(s): s for s in previous_stubs}
 
     all_ids = sorted(set(map_curr) | set(map_prev))
 
@@ -206,25 +274,31 @@ def _build_union_report_data(
             })
             continue
 
+        current_report_data = _union_report_to_dict(current_report)
         if previous_path:
             try:
                 previous_report = extract_union_report(previous_path)
                 diffs, warnings = compare_union_reports(current_report, previous_report)
                 status = "CHANGED" if diffs else "OK"
+                previous_report_data = _union_report_to_dict(previous_report)
             except Exception as e:
                 diffs = []
                 warnings = [f"Failed to parse previous report: {e}"]
                 status = "ERROR"
+                previous_report_data = None
         else:
             diffs = []
             warnings = [f"Previous union report missing for '{union_name}'."]
             status = "NEW"
+            previous_report_data = None
 
         comparisons.append({
             "union_name": union_name,
             "current_present": True,
             "previous_present": bool(previous_path),
             "status": status,
+            "current_report": current_report_data,
+            "previous_report": previous_report_data,
             "current_employees": len(current_report.employees),
             "current_reg_hours": current_report.total_reg_hours,
             "current_reg_earnings": current_report.total_reg_earnings,
@@ -246,6 +320,7 @@ def _build_union_report_data(
                 "current_present": False,
                 "previous_present": True,
                 "status": "MISSING",
+                "previous_report": _union_report_to_dict(previous_report),
                 "previous_employees": len(previous_report.employees),
                 "previous_reg_hours": previous_report.total_reg_hours,
                 "previous_reg_earnings": previous_report.total_reg_earnings,
@@ -312,116 +387,179 @@ def _call_claude(report_data: dict) -> str:
     from dotenv import load_dotenv
     load_dotenv()
     client = anthropic.Anthropic(api_key=os.environ.get("ANTHROPIC_API_KEY"))
+    print(os.environ.get("ANTHROPIC_API_KEY"))
 
     if report_data.get("report_type") == "union":
-        system_prompt = """You are a payroll QA analyst. You receive structured union report comparison data and generate a professional, concise Word document report in Markdown format.
+        system_prompt = """You are a payroll QA analyst. You receive structured union report comparison data and generate a professional Word report in Markdown format.
 
-Your report must follow this exact structure:
+        Your report must follow this exact structure:
 
-# Union QA Report — {company_day}
-**Reviewed by:** {reviewer}  
-**Generated:** {generated_at}  
-**Current Union Week:** {current_period}  
-**Previous Union Week:** {previous_period}
+        # Union QA Report — {company_day}
+        **Reviewed by:** {reviewer}  
+        **Generated:** {generated_at}  
+        **Current Union Week:** {current_period}  
+        **Previous Union Week:** {previous_period}
 
----
+        ---
 
-## Executive Summary
-(2-3 sentence overview: total unions, which union reports changed, and overall status — clean/issues found)
+        ## Executive Summary
+        (2-3 sentence overview: total unions, which union reports changed, and overall status — clean/issues found)
 
-## Union Comparison Summary
+        ## Union Comparison Summary
 
-| Union | Status | Current Employees | Previous Employees | Total REG Hours | Total REG Earnings | Total OT Hours | Total OT Earnings | Total DOT Hours | Total DOT Earnings |
-|-------|--------|-------------------|---------------------|----------------|-------------------|----------------|-------------------|-----------------|-------------------|
-| ... | OK / CHANGED / NEW / MISSING | ... | ... | ... | ... | ... | ... | ... | ... |
+        | Union | Status | Current Employees | Previous Employees | Total REG Hours | Total REG Earnings | Total OT Hours | Total OT Earnings | Total DOT Hours | Total DOT Earnings |
+        |-------|--------|-------------------|--------------------|-----------------|--------------------|----------------|-------------------|-----------------|--------------------|
+        | ... | OK / CHANGED / NEW / MISSING | ... | ... | ... | ... | ... | ... | ... | ... |
 
-## Union Report Details
-(For each union report, provide a detailed breakdown of changes including:
-- Summary totals comparison
-- Employee-level changes (new/missing employees, changed hours/earnings/rates)
-- Benefits and deductions changes
-- Any significant variances (>10% change) highlighted)
+        ## Union Report Details
 
-## Issues Summary
-(List ALL warnings across union reports in one place.
-Format each issue as: **Union Name** — description of the issue.
-If no issues, write "No issues detected for union reports this week.")
+        For EACH union, output the following:
 
----
-*This report was auto-generated by Lumber Payroll Automation.*
+        ### Union: <Union Name>
 
-Rules:
-- Compare every field in the union report PDF including employee details, benefits, and deductions between current and previous week.
-- Highlight significant changes (>10% variance) in totals and individual employee data.
-- Group employee changes by employee name and earning type.
-- Include all numeric comparisons with current/previous values and percentage changes.
-- Status is CHANGED if the current report differs from the previous report in any way.
-- Status is OK only if all fields are identical.
-- Status is NEW if the union report exists this week but not last week.
-- Status is MISSING if the union report existed last week but not this week.
-- Use the data exactly as provided in the JSON payload; do not invent additional union reports.
-"""
+        For EACH employee:
+
+        ### Employee: <Employee Name>
+
+        | Field | Previous | Current |
+        |------|---------|--------|
+        | SSN | <value or —> | <value or —> |
+        | Job Classification | <value or —> | <value or —> |
+
+        | Section | Type | Prev Hrs | Prev Rate | Prev Earned | Curr Hrs | Curr Rate | Curr Earned |
+        |--------|------|----------|-----------|-------------|----------|-----------|-------------|
+        | REG | Vacation | 8.00 | $25.00 | $200.00 | 16.00 | $25.00 | $400.00 |
+        | REG | Salaried | 72.00 | $25.00 | $1,800.00 | 64.00 | $25.00 | $1,600.00 |
+        | OT | Prevailing | 4.00 | $60.00 | $240.00 | 4.00 | $60.00 | $240.00 |
+        | DOT | Prevailing | 2.00 | $80.00 | $160.00 | 2.00 | $80.00 | $160.00 |
+        | Total | — | 80.00 | — | $2,000.00 | 80.00 | — | $2,000.00 |
+
+        ---
+
+        ### Break Penalty
+
+        | Employee Name | Type | Prev Qty | Prev Earned | Curr Qty | Curr Earned |
+        |--------------|------|----------|-------------|----------|-------------|
+        | ... | Break Penalty | ... | ... | ... | ... |
+        | Total | — | ... | ... | ... | ... |
+
+        ---
+
+        ### Benefits
+
+        | Employee Name | Type | Prev Amount | Curr Amount |
+        |--------------|------|-------------|-------------|
+        | ... | ... | ... | ... |
+        | Total | — | ... | ... |
+
+        ---
+
+        ### Post Tax Deductions
+
+        | Employee Name | Type | Prev Amount | Curr Amount |
+        |--------------|------|-------------|-------------|
+        | ... | ... | ... | ... |
+        | Total | — | ... | ... |
+
+        ## Issues Summary
+        (List ALL warnings across union reports in one place.
+        Format each issue as: **Union Name** — description of the issue.
+        If no issues, write "No issues detected for union reports this week.")
+
+        ---
+        *This report was auto-generated by Lumber Payroll Automation.*
+
+        Rules:
+        - Keep the Executive Summary and Union Comparison Summary in the same format shown above.
+        - In Union Report Details, do not write narrative explanations. Output tables only.
+        - Always align Previous vs Current side-by-side.
+        - For each employee, keep the employee name exactly as provided in the input data.
+        - Always include "Type" values exactly as provided (Vacation, Salaried, Private, Prevailing, etc.).
+        - Do NOT merge different types.
+        - Do NOT merge different rates.
+        - If multiple rows exist for the same Section and Type with different rates, output separate rows using the actual rate on each row.
+        - Total row for each employee MUST include total hours and total earnings.
+        - Use "—" when a value is missing.
+        - Maintain currency format as $X,XXX.XX.
+        - Maintain hours/qty format with 2 decimals where applicable.
+        - Ensure totals match the input data exactly.
+        - Keep names exactly as in report.
+        - Compare every field in the union report data including employee details, earnings rows, break penalty, benefits, and deductions.
+        - Status is CHANGED if the current report differs from the previous report in any way.
+        - Status is OK only if all fields are identical.
+        - Status is NEW if the union report exists this week but not last week.
+        - Status is MISSING if the union report existed last week but not this week.
+        - Use the data exactly as provided in the JSON payload; do not invent additional union reports.
+        - Do not add recommendations.
+        - Do not add explanatory paragraphs inside Union Report Details.
+        - Importantly, add another column named "What changed" and show what exactly changed for each union in the comparison tables, for example: "Total OT Earnings: $240.00 → $0.00 | Employee John Doe missing in current report | New employee Jane Smith with $1,500.00 REG earnings in current report"
+        """
+        payload = report_data
     else:
         system_prompt = """You are a payroll QA analyst. You receive structured payroll comparison data 
-and generate a professional, concise Word document report in Markdown format.
+        and generate a professional, concise Word document report in Markdown format.
 
-Your report must follow this exact structure:
+        Your report must follow this exact structure:
 
-# Payroll QA Report — {company_day}
-**Reviewed by:** {reviewer}  
-**Generated:** {generated_at}  
-**Current Pay Period:** {current_period}  
-**Previous Pay Period:** {previous_period}
+        # Payroll QA Report — {company_day}
+        **Reviewed by:** {reviewer}  
+        **Generated:** {generated_at}  
+        **Current Pay Period:** {current_period}  
+        **Previous Pay Period:** {previous_period}
 
----
+        ---
 
-## Executive Summary
-(2-3 sentence overview: total employees, total gross/net this week vs last week, 
-overall status — clean/issues found)
+        ## Executive Summary
+        (2-3 sentence overview: total employees, total gross/net this week vs last week, 
+        overall status — clean/issues found)
 
-## Overall Totals
+        ## Overall Totals
 
-| Metric | Current Week | Previous Week | Change |
-|--------|-------------|---------------|--------|
-| Total Gross Pay | ... | ... | ... |
-| Total Net Pay | ... | ... | ... |
-| Total Employees | ... | ... | ... |
+        | Metric | Current Week | Previous Week | Change |
+        |--------|-------------|---------------|--------|
+        | Total Gross Pay | ... | ... | ... |
+        | Total Net Pay | ... | ... | ... |
+        | Total Employees | ... | ... | ... |
 
-## Employee Summary
+        ## Employee Summary
 
-| Employee | Status | Current Gross | Current Net | Previous Gross | Previous Net | What Changed |
-|----------|--------|--------------|-------------|----------------|--------------|--------------|
-(one row per employee — Status: OK / CHANGED / NEW / MISSING)
+        | Employee | Status | Current Gross | Current Net | Previous Gross | Previous Net | What Changed |
+        |----------|--------|--------------|-------------|----------------|--------------|--------------|
+        (one row per employee — Status: OK / CHANGED / NEW / MISSING)
 
-## Issues Summary
-(List ALL warnings across all employees in one place, grouped by employee name.
-Format each issue as: **Employee Name** — description of the issue.
-If no issues, write "No issues detected this week.")
+        ## Issues Summary
+        (List ALL warnings across all employees in one place, grouped by employee name.
+        Format each issue as: **Employee Name** — description of the issue.
+        If no issues, write "No issues detected this week.")
 
----
-*This report was auto-generated by Lumber Payroll Automation.*
+        ---
+        *This report was auto-generated by Lumber Payroll Automation.*
 
-Rules:
-- Compare EVERY field between current and previous paystub for each employee:
-  earnings (each line item), employee taxes (each line item and YTD), 
-  employee deductions (each line item and YTD), employer contributions (each line item and YTD),
-  employer taxes (each line item and YTD), net pay, gross pay, hours, hourly rate,
-  employment type, time off balances
-- Status is CHANGED if ANY field differs between current and previous period — 
-  including YTD amounts, employer contributions, tax amounts, deductions, hours, rates, 
-  time off balances, or any other field
-- Status is OK only if every single field is identical between current and previous period
-- Status is NEW if employee appears in current week but not in previous week
-- Status is MISSING if employee appeared in previous week but not in current week
-- The "What Changed" column must list every specific field that changed, 
-  for example: "Gross: $130.77→$163.46 | Fed Tax YTD: $21,875→$30,625 | Vacation remaining: 26.69→4.54"
-- Keep What Changed concise but specific — list each changed field with old→new values
-- Dollar amounts always formatted as $X,XXX.XX
-- No per-employee detailed breakdown sections
-- No recommendations section
-- If there are no previous stubs, show Previous columns as N/A and Status as NEW
-- If a run log is provided, include any employee-not-found warnings from the log in the Issues Summary, attributed by name
-"""
+        Rules:
+        - Compare EVERY field between current and previous paystub for each employee:
+        earnings (each line item), employee taxes (each line item and YTD), 
+        employee deductions (each line item and YTD), employer contributions (each line item and YTD),
+        employer taxes (each line item and YTD), net pay, gross pay, hours, hourly rate,
+        employment type, time off balances
+        - Status is CHANGED if ANY field differs between current and previous period — 
+        including YTD amounts, employer contributions, tax amounts, deductions, hours, rates, 
+        time off balances, or any other field
+        - Status is OK only if every single field is identical between current and previous period
+        - Status is NEW if employee appears in current week but not in previous week
+        - Status is MISSING if employee appeared in previous week but not in current week
+        - The "What Changed" column must list every specific field that changed, 
+        for example: "Gross: $130.77→$163.46 | Fed Tax YTD: $21,875→$30,625 | Vacation remaining: 26.69→4.54"
+        - Keep What Changed concise but specific — list each changed field with old→new values
+        - Dollar amounts always formatted as $X,XXX.XX
+        - No per-employee detailed breakdown sections
+        - No recommendations section
+        - If there are no previous stubs, show Previous columns as N/A and Status as NEW
+        - If a run log is provided, include any employee-not-found warnings from the log in the Issues Summary, attributed by name
+        """
+        payload = {
+            **report_data,
+            "employees": [_compact_employee_for_llm(emp) for emp in report_data["employees"]],
+        }
 
     _run_log = report_data.get("run_log", "")
     _log_section = (
@@ -433,15 +571,24 @@ Rules:
     user_message = f"""Generate the payroll QA report for this data:
 
 ```json
-{json.dumps({k: v for k, v in report_data.items() if k != "run_log"}, indent=2)}
+{json.dumps({k: v for k, v in payload.items() if k != "run_log"}, separators=(",", ":"), ensure_ascii=False)}
 ```{_log_section}
 
 Follow the exact structure from the system prompt. Make the report comprehensive and professional.
+Follow the exact structure from the system prompt.
+
+For union reports:
+- Keep the Executive Summary and Union Comparison Summary.
+- In Union Report Details, output employee-wise tables only.
+- Do not add prose explanations inside the details section.
+- Always show Previous and Current side-by-side.
+- Ensure totals match the input exactly.
+
 If a run log is provided, reference any employee verification warnings or missing employees in the Issues Summary section."""
 
     response = client.messages.create(
         model=CLAUDE_MODEL,
-        max_tokens=4000,
+        max_tokens=10000,
         system=system_prompt,
         messages=[{"role": "user", "content": user_message}],
     )

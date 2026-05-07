@@ -36,6 +36,7 @@ from tests.e2e.timesheets.shared.timesheet_loader import (
 )
 from tests.e2e.timesheets.shared.helpers import navigate_to_week
 from tests.e2e.timesheets.shared.job_store import write_job
+from tests.e2e.timesheets.multistep.runner import run_multistep_modules
 
 
 # ── Upload button selector ────────────────────────────────────────────────────
@@ -57,6 +58,7 @@ def _load_timesheet_data_button3() -> TimesheetUploadConfig:
 
     wb = openpyxl.load_workbook(file_path, data_only=True)
     ws = wb.active
+    assert ws is not None, f"No active sheet in workbook: {file_path}"
 
     headers = [
         str(cell.value).strip() if cell.value is not None else ""
@@ -234,6 +236,23 @@ class TestUploadAndPush:
         navigate_to_week(page, timesheet_config.start_date)
         page.wait_for_timeout(1000)
         print("[OK] Correct week displayed\n")
+
+        # --------------------------------------------------------------------
+        # MULTISTEP MODULES
+        # Run multistep modules (breaks, meal penalties, travel per diem,
+        # leave requests) before bulk approve.
+        # Files are fetched from Google Drive — modules with no input file
+        # are silently skipped.
+        # --------------------------------------------------------------------
+        company_day = os.environ.get("COMPANY_DAY", "")
+        if company_day:
+            run_multistep_modules(
+                page,
+                company_day=company_day,
+                target_date=timesheet_config.start_date,
+            )
+        else:
+            print("[WARN] COMPANY_DAY env var not set — skipping multistep modules\n")
 
         # --------------------------------------------------------------------
         # STEP 6: Bulk Approve All Users

@@ -99,29 +99,34 @@ class EnvironmentManager:
         except ImportError:
             print("dotenv not available, using system environment variables")
 
-    def get_current_environment(self) -> EnvironmentConfig:
+    @property
+    def _env(self) -> EnvironmentConfig:
+        assert self._current_environment is not None
         return self._current_environment
+
+    def get_current_environment(self) -> EnvironmentConfig:
+        return self._env
 
     def set_environment(self, environment: EnvironmentConfig) -> None:
         self._current_environment = environment
 
     def get_config(self) -> EnvironmentConfig:
-        return self._current_environment
+        return self._env
 
     def get_base_url(self) -> str:
-        return self._current_environment.base_url
+        return self._env.base_url
 
     def get_api_url(self) -> str:
-        return self._current_environment.api_url
+        return self._env.api_url
 
     def get_credentials(self) -> CredentialsConfig:
-        return self._current_environment.credentials
+        return self._env.credentials
 
     def get_timeouts(self) -> TimeoutsConfig:
-        return self._current_environment.timeouts
+        return self._env.timeouts
 
     def get_features(self) -> FeaturesConfig:
-        return self._current_environment.features
+        return self._env.features
 
     def _get_production_config(self) -> EnvironmentConfig:
         return EnvironmentConfig(

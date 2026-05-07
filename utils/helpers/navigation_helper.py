@@ -7,10 +7,13 @@ from __future__ import annotations
 
 from playwright.sync_api import Page, expect
 
+from fixtures.environments.environment_config import get_timeouts
+
 
 class NavigationHelper:
     def __init__(self, page: Page) -> None:
         self._page = page
+        self._navigation_timeout = get_timeouts().navigation
 
     # ------------------------------------------------------------------ #
     # REPORTS
@@ -58,12 +61,12 @@ class NavigationHelper:
     def open_holiday_menu(self) -> None:
         time_menu = self._page.get_by_test_id("nav-timesheet-menu")
 
-        if time_menu.is_visible():
+        if time_menu.is_visible(timeout=self._navigation_timeout):
             time_menu.click()
             print("✔ Time menu opened")
 
             holiday_menu = self._page.get_by_test_id("nav-timesheet-holiday")
-            if not holiday_menu.is_visible():
+            if not holiday_menu.is_visible(timeout=self._navigation_timeout):
                 raise RuntimeError("❌ Holiday menu option is not found")
             holiday_menu.click()
             print("✔ Holiday option clicked")
@@ -73,12 +76,12 @@ class NavigationHelper:
     def open_timesheets_page(self) -> None:
         time_menu = self._page.get_by_test_id("nav-timesheet-menu")
 
-        if time_menu.is_visible():
+        if time_menu.is_visible(timeout=self._navigation_timeout):
             time_menu.click()
             print("✔ Time menu opened")
 
             timesheet_menu = self._page.get_by_test_id("nav-timesheet-weekly")
-            if not timesheet_menu.is_visible():
+            if not timesheet_menu.is_visible(timeout=self._navigation_timeout):
                 raise RuntimeError("❌ Timesheet menu option is not found")
             timesheet_menu.click()
             print("✔ Timesheet option clicked")
@@ -98,12 +101,12 @@ class NavigationHelper:
     def open_timesheet_overview_page(self) -> None:
         time_menu = self._page.get_by_test_id("nav-timesheet-menu")
 
-        if time_menu.is_visible():
+        if time_menu.is_visible(timeout=self._navigation_timeout):
             time_menu.click()
             print("✔ Time menu opened")
 
             timesheet_overview_menu = self._page.get_by_test_id("nav-timesheet-overview")
-            if not timesheet_overview_menu.is_visible():
+            if not timesheet_overview_menu.is_visible(timeout=self._navigation_timeout):
                 raise RuntimeError("❌ Timesheet Overview menu option is not found")
             timesheet_overview_menu.click()
             print("✔ Timesheet Overview option clicked")
