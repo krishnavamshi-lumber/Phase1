@@ -62,6 +62,8 @@ def _save(jobs: list[dict]) -> None:
 def write_job(
     username: str,
     password: str,
+    customer_id: str,
+    company_id: str,
     pay_period_start: str,
     pay_period_end: str,
     timesheet_file: str,
@@ -76,6 +78,8 @@ def write_job(
         "run_id":              run_id,
         "username":            username,
         "password":            password,
+        "customer_id":         customer_id,
+        "company_id":          company_id,
         "pay_period_start":    pay_period_start,
         "pay_period_end":      pay_period_end,
         "timesheet_file":      timesheet_file,

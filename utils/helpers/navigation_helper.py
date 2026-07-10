@@ -6,6 +6,7 @@ Mirrors: utils/helpers/Navigation.helper.ts
 from __future__ import annotations
 
 from playwright.sync_api import Page, expect
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 
 class NavigationHelper:
@@ -71,19 +72,19 @@ class NavigationHelper:
             raise RuntimeError("❌ Time menu option is not found")
 
     def open_timesheets_page(self) -> None:
-        time_menu = self._page.get_by_test_id("nav-timesheet-menu")
-
-        if time_menu.is_visible():
+        try:
+            time_menu = self._page.get_by_test_id("nav-timesheet-menu")
+            time_menu.wait_for(state="visible", timeout=60000)
             time_menu.click()
             print("✔ Time menu opened")
 
             timesheet_menu = self._page.get_by_test_id("nav-timesheet-weekly")
-            if not timesheet_menu.is_visible():
-                raise RuntimeError("❌ Timesheet menu option is not found")
+            timesheet_menu.wait_for(state="visible", timeout=60000)
             timesheet_menu.click()
             print("✔ Timesheet option clicked")
-        else:
-            raise RuntimeError("❌ Time menu option is not found")
+
+        except PlaywrightTimeoutError as e:
+            raise RuntimeError(f"❌ Failed to open Timesheets page: {e}")
 
     def go_to_holiday_config(self) -> None:
         print("Navigating → Time → Holiday Config")

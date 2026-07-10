@@ -83,6 +83,30 @@ def _str(val) -> str:
     return str(val).strip()
 
 
+# Different companies' raw timesheet exports name their date column
+# differently. We don't require a specific overall schema anymore, but we do
+# need *a* date to navigate to the right week, so check each of these.
+_DATE_COLUMN_ALIASES = ("Date Worked", "DateWorked", "Clocked In At", "Clocked Out At")
+_DATE_CELL_FORMATS = ("%m-%d-%Y", "%m/%d/%Y", "%m-%d-%Y %I:%M %p", "%m/%d/%Y %I:%M %p")
+
+
+def _parse_date_cell(val) -> str:
+    """Best-effort parse of a single cell into 'YYYY-MM-DD', or '' if it isn't a date."""
+    if val is None or val == "":
+        return ""
+    if isinstance(val, (datetime, date)):
+        return val.strftime("%Y-%m-%d")
+    text = _str(val)
+    if re.match(r"^\d{4}-\d{2}-\d{2}$", text):
+        return text
+    for fmt in _DATE_CELL_FORMATS:
+        try:
+            return datetime.strptime(text, fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    return ""
+
+
 def load_timesheet_data() -> TimesheetUploadConfig:
     file_path = str(
         _PROJECT_ROOT / "data-driven-files" / "timesheets" / "timesheet_upload.xlsx"
@@ -103,9 +127,22 @@ def load_timesheet_data() -> TimesheetUploadConfig:
                 return _str(row_values[name])
         return ""
 
+    # Different companies' exports use different date-column names. We no
+    # longer require a specific overall schema (e.g. "Emp ID") to accept the
+    # file — the upload itself just attaches the raw file — but Step 5
+    # (navigate_to_week) still needs a target date, so scan every row for
+    # whichever of these columns actually exists in this file.
+    date_columns = [c for c in _DATE_COLUMN_ALIASES if c in headers]
+    all_dates: list[str] = []
+
     rows: list[TimesheetRow] = []
     for excel_row in ws.iter_rows(min_row=2, values_only=True):
         raw: dict[str, object] = {h: v for h, v in zip(headers, excel_row)}
+
+        for date_col in date_columns:
+            parsed = _parse_date_cell(raw.get(date_col))
+            if parsed:
+                all_dates.append(parsed)
 
         if not _str(raw.get("Emp ID") or raw.get("EmpID")):
             continue
@@ -156,14 +193,13 @@ def load_timesheet_data() -> TimesheetUploadConfig:
             )
         )
 
-    if not rows:
-        raise ValueError("Timesheet Excel file is empty or has no data rows")
+    if not all_dates:
+        raise ValueError(
+            "No dates found in any recognized date column "
+            f"({', '.join(_DATE_COLUMN_ALIASES)}) — cannot determine the target week."
+        )
 
-    date_pattern = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-    valid_dates = sorted(r.date_worked for r in rows if r.date_worked and date_pattern.match(r.date_worked))
-
-    if not valid_dates:
-        raise ValueError('No valid dates found in "Date Worked" column')
+    valid_dates = sorted(all_dates)
 
     user_map: dict[str, TimesheetUser] = {}
     for row in rows:
@@ -200,6 +236,13 @@ def load_credentials() -> dict[str, str]:
     creds = data.get("credentials", {})
     if not creds.get("username") or not creds.get("password"):
         raise ValueError("Invalid credentials structure — expected credentials.username and credentials.password")
+    if not creds.get("customer_id") or not creds.get("company_id"):
+        raise ValueError("Invalid credentials structure — expected credentials.customer_id and credentials.company_id")
 
     print("[INFO] Credentials loaded\n")
-    return {"username": creds["username"], "password": creds["password"]}
+    return {
+        "username":    creds["username"],
+        "password":    creds["password"],
+        "customer_id": creds["customer_id"],
+        "company_id":  creds["company_id"],
+    }

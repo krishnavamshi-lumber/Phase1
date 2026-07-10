@@ -1,14 +1,13 @@
 playwright
 pytest
+requests
 pytest-playwright
 openpyxl
 python-dotenv
 pytest-timeout
 streamlit
-anthropic
-pdfplumber
 pandas
-python-docx
+pymupdf
 google-api-python-client
 google-auth-httplib2
 google-auth-oauthlib
